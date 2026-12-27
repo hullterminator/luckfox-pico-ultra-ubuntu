@@ -56,7 +56,8 @@ Using `scripts/build_modules.sh` (with a `python -> python3` shim for Ubuntu 26.
    - Copy `rtl8723d_fw.bin` into `/lib/firmware/rtl_bt/`.
    - Install `usb_uart_debug/99-luckfox-usb-debug.rules` and `usb_uart_debug/luckfox-usb-debug@.service` (automatic `/dev/ttyDEBUG` at `115200 8N1`).
    - Install `ota/luckfox-ota-update.sh`, `ota/luckfox-ota.service`, `ota/luckfox-ota.timer`, and `ota/luckfox-ota.env.example` (atomic GitHub Releases updater over `eth0` with SHA256 check & rollback).
-   - Ensure `luckfox-uart3.service` is **disabled** by default so RGB `DEN`/`HSYNC` are clean.
+   - **Before repacking — headless debug UART (`UART3_M1` on `P1.13` TX / `P1.15` RX):** Install `/usr/local/sbin/enable-uart3.sh` and `luckfox-uart3.service` (keeps `rockchip-rgb` bound, uses `dtbocfg` overlay `uart3_m0` with `uart3m0-xfer` phandle `0x4e`, muxes `GPIO1D_IOMUX_SEL_L` `0xff538018 = 0x1155` & `GPIO1D_P` `0xff5381cc = 0xaa05`, and enables `serial-getty@ttyS3.service` at `115200 8N1`).
+     - *Trade-off reminder:* `UART3_M1` conflicts with `VO_LCDC_DEN` (`P1.13`) and `VO_LCDC_HSYNC` (`P1.15`). When attaching `LF40-720720-ARK` or `LF40-480480-ARK`, run `sudo systemctl disable luckfox-uart3.service && sudo reboot`, disconnect the CP210x jumper from `P1.13`/`P1.15`, and use Option 2 (`/dev/ttyDEBUG`) or `eth0` SSH instead.
    - Install cross-compiled Ubuntu LVGL demo binary (built with `arm-linux-gnueabihf-gcc`, not host `gcc`).
 3. **Optional `boot.img` DTB updates:**
    - Set `dr_mode = "host"` so USB-A works automatically at boot.
