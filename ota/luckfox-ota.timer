@@ -1,0 +1,10 @@
+[Unit]
+Description=Run Luckfox GitHub Releases OTA check periodically
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=6h
+Persistent=true
+
+[Install]
+WantedBy=timers.target

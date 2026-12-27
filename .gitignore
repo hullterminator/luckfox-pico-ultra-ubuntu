@@ -1,0 +1,11 @@
+*.env
+!*.env.example
+*.log
+*.tar.gz
+*.zip
+*.img
+*.ko
+*.bin
+!resources/firmware/rtl8723d_fw.bin
+__pycache__/
+.omnirush/

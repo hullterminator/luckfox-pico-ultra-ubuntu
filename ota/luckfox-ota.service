@@ -1,0 +1,8 @@
+[Unit]
+Description=Check GitHub Releases for Luckfox app update over Ethernet
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/luckfox-ota-update.sh

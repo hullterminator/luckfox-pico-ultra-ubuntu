@@ -1,0 +1,50 @@
+// Reference overlay/timing snippet for Luckfox Pico Ultra
+// Display: LF40-480480-ARK (480x480 RGB666) + Touch: Goodix GT911 (I2C3M2 @ 0x14)
+// Camera: SC3336 3MP (B) (MIPI CSI + I2C4 @ 0x30)
+// NOTE: Do NOT enable UART3_M1 (GPIO1_D0/D1) when using this panel! Use SSH over eth0/wlan0.
+
+&panel {
+	status = "okay";
+	bus-format = <MEDIA_BUS_FMT_RGB666_1X18>;
+
+	display-timings {
+		native-mode = <&timing0>;
+		timing0: timing0 {
+			clock-frequency = <16500000>;
+			hactive = <480>;
+			vactive = <480>;
+			hback-porch = <10>;
+			hfront-porch = <50>;
+			vback-porch = <8>;
+			vfront-porch = <8>;
+			hsync-len = <4>;
+			vsync-len = <10>;
+			hsync-active = <0>;
+			vsync-active = <0>;
+			de-active = <0>;
+			pixelclk-active = <1>;
+		};
+	};
+};
+
+// GT911 Touch (I2C3M2)
+&i2c3 {
+	status = "okay";
+	clock-frequency = <100000>;
+	pinctrl-0 = <&i2c3m2_xfer &tp_rst &tp_irq>;
+
+	GT911: touchscreen@14 {
+		compatible = "goodix,gt911";
+		reg = <0x14>;
+		interrupt-parent = <&gpio0>;
+		interrupts = <RK_PA3 IRQ_TYPE_EDGE_FALLING>;
+		reset-gpios = <&gpio0 RK_PA4 GPIO_ACTIVE_LOW>;
+		pinctrl-names = "default";
+	};
+};
+
+// SC3336 Camera (I2C4 + MIPI CSI 2-lane)
+&i2c4 {
+	status = "okay";
+	clock-frequency = <400000>;
+};

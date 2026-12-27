@@ -1,0 +1,7 @@
+# Create stable /dev/ttyDEBUG symlink and start login getty on USB-to-UART adapters
+# CP210x (Silicon Labs)
+ACTION=="add", SUBSYSTEM=="tty", ATTRS{idVendor}=="10c4", SYMLINK+="ttyDEBUG", TAG+="systemd", ENV{SYSTEMD_WANTS}="luckfox-usb-debug@%k.service"
+# FTDI FT232 (uncomment if using FTDI)
+# ACTION=="add", SUBSYSTEM=="tty", ATTRS{idVendor}=="0403", SYMLINK+="ttyDEBUG", TAG+="systemd", ENV{SYSTEMD_WANTS}="luckfox-usb-debug@%k.service"
+# WCH CH340/CH341 (uncomment if using CH340)
+# ACTION=="add", SUBSYSTEM=="tty", ATTRS{idVendor}=="1a86", SYMLINK+="ttyDEBUG", TAG+="systemd", ENV{SYSTEMD_WANTS}="luckfox-usb-debug@%k.service"

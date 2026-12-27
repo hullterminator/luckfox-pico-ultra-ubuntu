@@ -1,0 +1,20 @@
+[Unit]
+Description=USB Serial Debug Console on %I (115200 8N1)
+BindsTo=dev-%i.device
+After=dev-%i.device systemd-user-sessions.service
+
+[Service]
+ExecStart=-/sbin/agetty -L -o '-p -- \\u' --keep-baud 115200,57600,38400,9600 %I vt220
+Type=idle
+Restart=always
+RestartSec=2
+UtmpIdentifier=%I
+TTYPath=/dev/%I
+TTYReset=yes
+TTYVHangup=yes
+KillMode=process
+IgnoreSIGPIPE=no
+SendSIGHUP=yes
+
+[Install]
+WantedBy=multi-user.target
