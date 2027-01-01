@@ -1,0 +1,342 @@
+#!/usr/bin/env python3
+"""
+luckfox-ota: GitHub Releases OTA updater + verified boot.img rollback
+for Luckfox Pico Ultra (RV1106G3, eMMC, Ubuntu 22.04.3 LTS).
+
+Commands:
+  luckfox-ota status              Show current version, backup, boot device, and repo
+  luckfox-ota check               List available GitHub Releases (highlights OTA-ready boot.img)
+  luckfox-ota backup              Snapshot live boot partition to backup storage
+  luckfox-ota update <tag|latest> [--reboot]
+                                  Download, verify SHA256 + FIT magic, back up live boot, flash
+  luckfox-ota rollback [--reboot] Restore saved boot backup, verify readback SHA256, swap tags
+  luckfox-ota history             Show OTA & boot health history
+"""
+import argparse
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+
+CONF_PATH = "/etc/luckfox-ota.conf"
+STATE_DIR = "/var/lib/luckfox-ota"
+CUR_VER_FILE = os.path.join(STATE_DIR, "current_version")
+BAK_VER_FILE = os.path.join(STATE_DIR, "backup_version")
+BAK_IMG_FILE = os.path.join(STATE_DIR, "boot_backup.img")
+BAK_SHA_FILE = os.path.join(STATE_DIR, "boot_backup.sha256")
+HISTORY_FILE = os.path.join(STATE_DIR, "history.log")
+BOOT_MAX_BYTES = 32 * 1024 * 1024
+FIT_MAGIC = b"\xd0\x0d\xfe\xed"
+
+
+def load_conf():
+    cfg = {
+        "REPO": "hullterminator/luckfox-pico-ultra-ubuntu",
+        "BOOT_DEV": "/dev/disk/by-partlabel/boot",
+        "FIT_CHECK": "1",
+    }
+    if os.path.exists(CONF_PATH):
+        with open(CONF_PATH, "r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                k, v = line.split("=", 1)
+                cfg[k.strip()] = v.strip().strip('"').strip("'")
+    return cfg
+
+
+def ensure_state():
+    os.makedirs(STATE_DIR, exist_ok=True)
+
+
+def read_text(path, default="unknown"):
+    if not os.path.exists(path):
+        return default
+    with open(path, "r", encoding="utf-8") as f:
+        return f.read().strip() or default
+
+
+def write_text(path, val):
+    ensure_state()
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(val.strip() + "\n")
+
+
+def log_event(msg):
+    ensure_state()
+    ts = time.strftime("%Y-%m-%d %H:%M:%S %Z")
+    with open(HISTORY_FILE, "a", encoding="utf-8") as f:
+        f.write(f"[{ts}] {msg}\n")
+
+
+def sha256_file(path, limit=None):
+    h = hashlib.sha256()
+    remaining = limit
+    with open(path, "rb") as f:
+        while True:
+            chunk_size = 1024 * 1024 if remaining is None else min(1024 * 1024, remaining)
+            if chunk_size <= 0:
+                break
+            data = f.read(chunk_size)
+            if not data:
+                break
+            h.update(data)
+            if remaining is not None:
+                remaining -= len(data)
+    return h.hexdigest()
+
+
+def verify_fit_header(path):
+    with open(path, "rb") as f:
+        magic = f.read(4)
+    return magic == FIT_MAGIC
+
+
+def gh_json(url):
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": "luckfox-ota/1.0",
+            "Accept": "application/vnd.github+json",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=20) as r:
+        return json.loads(r.read().decode("utf-8"))
+
+
+def download_file(url, dest):
+    req = urllib.request.Request(url, headers={"User-Agent": "luckfox-ota/1.0"})
+    with urllib.request.urlopen(req, timeout=60) as r, open(dest, "wb") as out:
+        shutil.copyfileobj(r, out)
+
+
+def cmd_status(cfg):
+    ensure_state()
+    boot_dev = cfg["BOOT_DEV"]
+    real_dev = os.path.realpath(boot_dev) if os.path.exists(boot_dev) else "MISSING"
+    print(f"Repo:            {cfg['REPO']}")
+    print(f"Boot device:     {boot_dev} -> {real_dev}")
+    print(f"Current version: {read_text(CUR_VER_FILE)}")
+    print(f"Backup version:  {read_text(BAK_VER_FILE, 'none')}")
+    if os.path.exists(BAK_IMG_FILE):
+        sz = os.path.getsize(BAK_IMG_FILE)
+        sha = read_text(BAK_SHA_FILE, "unknown")
+        print(f"Backup image:    {BAK_IMG_FILE} ({sz} bytes, sha256={sha[:16]}...)")
+    else:
+        print("Backup image:    none")
+
+
+def cmd_check(cfg):
+    url = f"https://api.github.com/repos/{cfg['REPO']}/releases?per_page=15"
+    releases = gh_json(url)
+    cur = read_text(CUR_VER_FILE)
+    print(f"Current version: {cur}")
+    print(f"Available releases in {cfg['REPO']}:")
+    for rel in releases:
+        tag = rel.get("tag_name", "?")
+        assets = {a["name"]: a for a in rel.get("assets", [])}
+        has_boot = "boot.img" in assets
+        has_sums = "SHA256SUMS" in assets
+        flag = "OTA-READY" if (has_boot and has_sums) else "no boot.img"
+        mark = " <- installed" if tag == cur else ""
+        print(f"  {tag:20s}  [{flag}]{mark}")
+
+
+def do_backup(cfg):
+    ensure_state()
+    boot_dev = cfg["BOOT_DEV"]
+    if not os.path.exists(boot_dev):
+        raise RuntimeError(f"Boot device not found: {boot_dev}")
+    tmp_bak = BAK_IMG_FILE + ".tmp"
+    subprocess.run(
+        ["dd", f"if={boot_dev}", f"of={tmp_bak}", "bs=1M", "count=32", "status=none"],
+        check=True,
+    )
+    if not verify_fit_header(tmp_bak):
+        os.remove(tmp_bak)
+        raise RuntimeError("Live boot partition does not start with valid FIT magic (d00dfeed)!")
+    sha = sha256_file(tmp_bak)
+    os.replace(tmp_bak, BAK_IMG_FILE)
+    cur_ver = read_text(CUR_VER_FILE)
+    write_text(BAK_VER_FILE, cur_ver)
+    write_text(BAK_SHA_FILE, sha)
+    os.sync()
+    log_event(f"BACKUP version={cur_ver} dev={boot_dev} sha256={sha}")
+    print(f"Backed up {boot_dev} ({cur_ver}) -> {BAK_IMG_FILE}")
+    print(f"Backup SHA256: {sha}")
+
+
+def cmd_backup(cfg):
+    if os.geteuid() != 0:
+        sys.exit("ERROR: run as root")
+    do_backup(cfg)
+
+
+def parse_sha256sums(path, target_name="boot.img"):
+    with open(path, "r", encoding="utf-8") as f:
+        for line in f:
+            parts = line.strip().split()
+            if len(parts) >= 2 and os.path.basename(parts[1].lstrip("*")) == target_name:
+                return parts[0].lower()
+    return None
+
+
+def cmd_update(cfg, target_tag, do_reboot):
+    if os.geteuid() != 0:
+        sys.exit("ERROR: run as root")
+    if target_tag == "latest":
+        releases = gh_json(f"https://api.github.com/repos/{cfg['REPO']}/releases?per_page=15")
+        chosen = None
+        for rel in releases:
+            names = {a["name"] for a in rel.get("assets", [])}
+            if "boot.img" in names and "SHA256SUMS" in names:
+                chosen = rel
+                break
+        if not chosen:
+            sys.exit("ERROR: no OTA-ready release (boot.img + SHA256SUMS) found")
+        rel = chosen
+    else:
+        rel = gh_json(f"https://api.github.com/repos/{cfg['REPO']}/releases/tags/{target_tag}")
+
+    tag = rel["tag_name"]
+    assets = {a["name"]: a["browser_download_url"] for a in rel.get("assets", [])}
+    if "boot.img" not in assets or "SHA256SUMS" not in assets:
+        sys.exit(f"ERROR: release {tag} is missing boot.img or SHA256SUMS")
+
+    tmp = tempfile.mkdtemp(prefix="luckfox-ota-")
+    try:
+        sums_path = os.path.join(tmp, "SHA256SUMS")
+        img_path = os.path.join(tmp, "boot.img")
+        print(f"Downloading {tag}/SHA256SUMS ...")
+        download_file(assets["SHA256SUMS"], sums_path)
+        expected = parse_sha256sums(sums_path, "boot.img")
+        if not expected:
+            sys.exit("ERROR: boot.img entry not found in SHA256SUMS")
+
+        print(f"Downloading {tag}/boot.img ...")
+        download_file(assets["boot.img"], img_path)
+        sz = os.path.getsize(img_path)
+        if sz < 1024 * 1024 or sz > BOOT_MAX_BYTES:
+            sys.exit(f"ERROR: unexpected boot.img size: {sz} bytes")
+
+        actual = sha256_file(img_path)
+        if actual != expected:
+            sys.exit(f"ERROR: SHA256 mismatch!\n  expected: {expected}\n  actual:   {actual}")
+        if cfg.get("FIT_CHECK", "1") == "1" and not verify_fit_header(img_path):
+            sys.exit("ERROR: downloaded boot.img failed FIT magic check (expected d00dfeed)")
+        print(f"Verified boot.img ({sz} bytes, sha256={actual})")
+
+        print("Backing up current boot partition before flashing ...")
+        do_backup(cfg)
+
+        boot_dev = cfg["BOOT_DEV"]
+        print(f"Flashing {tag} boot.img -> {boot_dev} ...")
+        subprocess.run(
+            ["dd", f"if={img_path}", f"of={boot_dev}", "bs=1M", "conv=fsync", "status=none"],
+            check=True,
+        )
+        os.sync()
+
+        readback = sha256_file(boot_dev, limit=sz)
+        if readback != actual:
+            print("CRITICAL: readback SHA256 mismatch! Auto-restoring backup ...")
+            subprocess.run(
+                ["dd", f"if={BAK_IMG_FILE}", f"of={boot_dev}", "bs=1M", "conv=fsync", "status=none"],
+                check=True,
+            )
+            os.sync()
+            log_event(f"UPDATE_FAILED_AUTORESTORED target={tag} expected={actual} got={readback}")
+            sys.exit("ERROR: flash verify failed; previous boot partition restored.")
+
+        old_ver = read_text(CUR_VER_FILE)
+        write_text(CUR_VER_FILE, tag)
+        log_event(f"UPDATE_OK from={old_ver} to={tag} sha256={actual}")
+        print(f"UPDATE OK: {old_ver} -> {tag} (backup saved for rollback)")
+        if do_reboot:
+            print("Rebooting ...")
+            subprocess.run(["reboot"], check=False)
+        else:
+            print("Run 'reboot' to boot the new kernel, or 'luckfox-ota rollback' to revert.")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def cmd_rollback(cfg, do_reboot):
+    if os.geteuid() != 0:
+        sys.exit("ERROR: run as root")
+    if not os.path.exists(BAK_IMG_FILE):
+        sys.exit(f"ERROR: no backup image at {BAK_IMG_FILE}")
+    expected = read_text(BAK_SHA_FILE, "")
+    if expected and sha256_file(BAK_IMG_FILE) != expected:
+        sys.exit("ERROR: backup image SHA256 mismatch — refusing to restore corrupted backup!")
+    if not verify_fit_header(BAK_IMG_FILE):
+        sys.exit("ERROR: backup image failed FIT magic check!")
+
+    boot_dev = cfg["BOOT_DEV"]
+    sz = os.path.getsize(BAK_IMG_FILE)
+    print(f"Restoring backup {read_text(BAK_VER_FILE)} -> {boot_dev} ...")
+    subprocess.run(
+        ["dd", f"if={BAK_IMG_FILE}", f"of={boot_dev}", "bs=1M", "conv=fsync", "status=none"],
+        check=True,
+    )
+    os.sync()
+    readback = sha256_file(boot_dev, limit=sz)
+    if expected and readback != expected:
+        sys.exit(f"ERROR: rollback readback mismatch (expected {expected}, got {readback})")
+
+    cur = read_text(CUR_VER_FILE)
+    bak = read_text(BAK_VER_FILE)
+    write_text(CUR_VER_FILE, bak)
+    write_text(BAK_VER_FILE, cur)
+    log_event(f"ROLLBACK_OK from={cur} to={bak} sha256={readback}")
+    print(f"ROLLBACK OK: {cur} -> {bak} (readback SHA256 verified)")
+    if do_reboot:
+        print("Rebooting ...")
+        subprocess.run(["reboot"], check=False)
+
+
+def cmd_history():
+    if not os.path.exists(HISTORY_FILE):
+        print("No OTA history yet.")
+        return
+    with open(HISTORY_FILE, "r", encoding="utf-8") as f:
+        print(f.read(), end="")
+
+
+def main():
+    p = argparse.ArgumentParser(prog="luckfox-ota")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("status")
+    sub.add_parser("check")
+    sub.add_parser("backup")
+    sub.add_parser("history")
+    pu = sub.add_parser("update")
+    pu.add_argument("tag", nargs="?", default="latest")
+    pu.add_argument("--reboot", action="store_true")
+    pr = sub.add_parser("rollback")
+    pr.add_argument("--reboot", action="store_true")
+    args = p.parse_args()
+
+    cfg = load_conf()
+    if args.cmd == "status":
+        cmd_status(cfg)
+    elif args.cmd == "check":
+        cmd_check(cfg)
+    elif args.cmd == "backup":
+        cmd_backup(cfg)
+    elif args.cmd == "update":
+        cmd_update(cfg, args.tag, args.reboot)
+    elif args.cmd == "rollback":
+        cmd_rollback(cfg, args.reboot)
+    elif args.cmd == "history":
+        cmd_history()
+
+
+if __name__ == "__main__":
+    main()

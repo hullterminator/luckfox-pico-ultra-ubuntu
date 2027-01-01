@@ -67,6 +67,17 @@ flowchart LR
 
 ---
 
+## Live Verification (`v0.2.1` + `v0.2.2-usbpack`)
+
+- **Simultaneous Wi-Fi + Bluetooth (`0bda:d723` RTL8723DU):** `wlx1cbfceeb05c1` connected over WPA2 with `0%` packet loss (`~4.7 ms` to `google.com`); `hci0` (`1C:BF:CE:EB:05:C2`) `UP RUNNING` (`bluetoothd 5.64`, live BLE scan detected 3 devices down to `-32 dBm`).
+- **Universal USB Dongle Pack (`v0.2.2-usbpack`):** `rtl8xxxu.ko`, `mt7601u.ko`, `r8712u.ko`, slim 43 MB Wi-Fi/BT firmware, `usb-modeswitch`, and persistent `luckfox-usb-host.service`.
+- **GitHub Releases OTA & Rollback:** `luckfox-ota` verified live end-to-end (`UPDATE_OK` + `ROLLBACK_OK` with SHA256 readback checks against `/dev/mmcblk0p4`).
+- **SSH Active by Default:** `ssh.service` enabled with `PermitRootLogin yes` and `PasswordAuthentication yes` (`scripts/stage_v022_all.sh` bakes this into every future build).
+
+![Luckfox Pico Ultra Ubuntu 22.04 SSH + RTL8723DU Wi-Fi Verified](resources/screenshots/luckfox_ubuntu_ssh_wifi_verified.png)
+
+---
+
 ## Pre-Built Kernel Modules Status (`v0.1.0`)
 
 Built on Ubuntu 26.04 x86_64 using `arm-rockchip830-linux-uclibcgnueabihf-gcc 8.3.0` + `scripts/build_modules.sh` (`vermagic: 5.10.160 mod_unload ARMv7 thumb2 p2v8 `):
